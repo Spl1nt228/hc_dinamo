@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: dinamo-mn-bot
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements-render.txt
+    startCommand: python render_server.py
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_WEBHOOK_KEY
+        generateValue: true
