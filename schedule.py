@@ -38,6 +38,7 @@ class Match:
     ticket_url: str = ""
     status: str = ""
     kickoff_confirmed: bool = True
+    sports_id: str = ""
 
     @property
     def url(self) -> str:
@@ -168,7 +169,7 @@ def opponent_key(name: str) -> str:
     return "".join(letter for letter in name if letter.isalnum())
 
 
-def parse_league_times(html: str) -> dict[KickoffKey, datetime]:
+def parse_league_times(html: str, *, match_ids: dict[KickoffKey, str] | None = None) -> dict[KickoffKey, datetime]:
     times = {}
     soup = BeautifulSoup(html, "html.parser")
     for card in soup.select("article.calendar-card:has(a[href='/hockey/club/dynamo-minsk/'])"):
@@ -184,7 +185,11 @@ def parse_league_times(html: str) -> dict[KickoffKey, datetime]:
         starts_at = starts_at.astimezone(MINSK)
         dinamo_home = home.get("href") == SPORTS_CLUB_PATH
         opponent = (away if dinamo_home else home).get_text(" ", strip=True)
-        times[(starts_at.date(), opponent_key(opponent), dinamo_home)] = starts_at
+        key = (starts_at.date(), opponent_key(opponent), dinamo_home)
+        times[key] = starts_at
+        sports_id = card.get("data-match-sports-id", "")
+        if match_ids is not None and re.fullmatch(r"[0-9]+", sports_id):
+            match_ids[key] = sports_id
     return times
 
 
@@ -203,10 +208,11 @@ def confirm_kickoff(match: Match, times: dict[KickoffKey, datetime], previous: M
 
 
 async def refresh_calendar(client: httpx.AsyncClient, store, day: date) -> tuple[int, int]:
+    match_ids = {}
     try:
         reference = await client.get(LEAGUE_CALENDAR_URL, timeout=7)
         reference.raise_for_status()
-        times = parse_league_times(reference.text)
+        times = parse_league_times(reference.text, match_ids=match_ids)
     except (httpx.HTTPError, ValueError) as error:
         LOG.info("Дополнительный календарь недоступен: %s", type(error).__name__)
         times = {}
@@ -222,7 +228,14 @@ async def refresh_calendar(client: httpx.AsyncClient, store, day: date) -> tuple
         except (httpx.HTTPError, ValueError) as error:
             LOG.warning("Календарь %s: %s", month_key(month), error)
             continue
-        confirmed = [confirm_kickoff(match, times, store.match(match.id)) for match in matches]
+        confirmed = []
+        for match in matches:
+            previous = store.match(match.id)
+            key = (match.day, opponent_key(match.opponent), match.dinamo_home)
+            # После стартового вбрасывания игра может исчезнуть из списка предстоящих.
+            cached_id = previous.sports_id if previous and previous.day == match.day else ""
+            match = replace(match, sports_id=match_ids.get(key, cached_id))
+            confirmed.append(confirm_kickoff(match, times, previous))
         store.replace_month(month, confirmed, now_minsk())
         success += 1
     return success, len(upcoming) + len(missing_history)
